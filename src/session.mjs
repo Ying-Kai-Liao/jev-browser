@@ -103,7 +103,7 @@ export class JevBrowser {
       throw e;
     }
     const b = new JevBrowser(browser, context, own);
-    b.highlight = highlight; b.headed = headed;
+    b.highlight = highlight && headed; b.headed = headed;   // nobody sees an outline in a hidden window
     b.page = context.pages()[0] ?? await context.newPage();
     return b;
   }
@@ -149,7 +149,7 @@ export class JevBrowser {
       let idle = 0;
       try { idle = await this.page.evaluate(() => document.readyState === "loading" ? 0 : performance.now() - (window.__jevMut ?? 0)); } catch { idle = 0; }
       if (net === 0 && idle >= quiet) return Date.now() - t0;
-      await sleep(100);
+      await sleep(25);   // short polls: return soon after the quiet window ends, not up to a poll later
     }
     return Date.now() - t0;
   }
@@ -508,7 +508,7 @@ export class JevBrowser {
         const v = String(act.value);
         await loc.fill("", o);
         // real key events: some widgets (date pickers, masks) undo programmatic fill()
-        if (v.length <= 120) await loc.pressSequentially(v, { delay: 5, ...o }); else await loc.fill(v, o);
+        if (v.length <= 120) await loc.pressSequentially(v, { delay: 0, ...o }); else await loc.fill(v, o);
         const got = await loc.inputValue({ timeout: 1000 }).catch(() => null);
         if (got !== null && got !== v) await loc.fill(v, o);
         break;
