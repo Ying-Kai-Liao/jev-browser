@@ -116,6 +116,7 @@ From a source checkout the server reads `TYPESAFE_API_KEY` from the repo's `.env
 | `browser_open(url)` | navigate and wait for the page to settle |
 | `browser_do(goal, values?, max_actions?, allow_irreversible?, explain?)` | work toward one outcome; returns a status |
 | `browser_check(question)` | yes/no about the page → `p_yes` |
+| `browser_login(url?, timeout_s?)` | open a site in the visible window and wait while the user signs in themselves; Jev only answers "signed in?" |
 | `browser_choose(question, options)` | pick among given options → distribution |
 | `browser_snapshot(diff?, interactive?, filter?, urls?, max_chars?)` | compact numbered element list, for taking over; the options below narrow it |
 | `browser_act(action, element, value?, key?, destination?, accept_dialog?)` | act on an element directly, no model; confirm/prompt dialogs are dismissed unless `accept_dialog` |
@@ -191,7 +192,7 @@ node examples/read-demo.mjs "https://…" "what do you want?"   # needs a key
 |---|---|
 | `done` | goal reached |
 | `likely_done` | the page looks done but Jev is unsure: verify before moving on |
-| `needs_login` | a sign-in wall and no credentials in `values`; log in yourself (headed + `JEV_BROWSER_PROFILE`) or pass credentials |
+| `needs_login` | a sign-in wall and no credentials in `values`; call `browser_login` so the user signs in in the window (headed + `JEV_BROWSER_PROFILE` keeps it), or pass credentials |
 | `needs_confirmation` | next action, or a confirm dialog it opened (then dismissed), looks irreversible (order, pay, send, delete); see `pending`, re-call with `allow_irreversible: true` only if the user wants it |
 | `error` | the page shows an error after the last action (e.g. wrong password); see `page_text` |
 | `stuck` / `max_actions` | no progress; see `info`, `page_text`, `candidates` |
@@ -216,7 +217,10 @@ and in a diff. Measured on a Wikipedia article (1,840 elements), a default snaps
 `diff` after a scroll to ~50.
 
 Env: `JEV_BROWSER_HEADED=1` shows the browser, `JEV_BROWSER_PROFILE=/dir` keeps a persistent
-profile (logins survive restarts), `JEV_BROWSER_LOG=1` prints per-round decisions to stderr,
+profile (logins survive restarts), `JEV_BROWSER_CHANNEL=chrome` runs the installed Google Chrome
+instead of Playwright's Chromium (fewer bot checks on sign-in), `JEV_BROWSER_SETTLE_MS` (default 400)
+is how long the DOM must stay quiet before a page counts as settled, `JEV_BROWSER_HIGHLIGHT_MS`
+(default 900, 0 = off) is the pause on each decision outline in a headed run, `JEV_BROWSER_LOG=1` prints per-round decisions to stderr,
 and `JEV_BROWSER_NO_INSTALL=1` turns off the Chromium download on first use. The MCP server
 reads `TYPESAFE_API_KEY` from its environment, or from the `.env` of a source checkout, but
 never from the `.env` of the directory it was started in.

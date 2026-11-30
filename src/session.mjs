@@ -17,6 +17,9 @@ import { WEBMCP_INIT, webmcpText } from "./webmcp.mjs";
 import { normalizeBlocks, batchBlocks, batchQuestions, pickBlocks, readResult, totalChars, MIN_PRUNE_CHARS, BUDGET_CHARS, DROP_BELOW, MAX_JEV_CALLS } from "./prune.mjs";
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Pause after drawing the decision outline in a headed run, so a viewer can see it (0 = no outline).
+const HIGHLIGHT_MS = /^\d+$/.test(process.env.JEV_BROWSER_HIGHLIGHT_MS ?? "") ? Number(process.env.JEV_BROWSER_HIGHLIGHT_MS) : 900;
+const SETTLE_MS = /^\d+$/.test(process.env.JEV_BROWSER_SETTLE_MS ?? "") ? Number(process.env.JEV_BROWSER_SETTLE_MS) : 400;
 
 export const TOOLS = {
   click: "Click the target (link, button, checkbox, radio, tab, menu item)",
@@ -36,6 +39,17 @@ export const TOOLS = {
 export const WEBMCP_ACTION = "Call one of the page's own agent tools in `page.webmcp_tools`. The site provides them for agents and one call does the whole step (no typing into fields, no submit button), so when a tool does what the next step needs, choose this over click or type";
 // `back` is not offered to Jev (it proposed it after successful steps); callers can still use it via act().
 export const KEYS = ["Escape", "Tab", "Space", "Backspace", "Delete", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "PageDown", "PageUp", "Home", "End"];
+const SIGNED_IN_Q = "Is someone signed in to this site on `page`? Yes if it shows a signed-in view: a feed, inbox, dashboard, account menu, avatar or sign-out option. No if it shows a sign-in or sign-up form, a sign-in wall, a CAPTCHA, a two-factor code prompt or an account picker.";
+// A notice in the page while waiting. On <html>, not <body>, with no pointer events: it stays out
+// of the page text and elements Jev reads, and never covers or blocks the page's own controls.
+const LOGIN_BANNER = () => {
+  if (document.querySelector("[data-jev-login]")) return;
+  const d = document.createElement("div");
+  d.setAttribute("data-jev-login", ""); d.setAttribute("data-jev-overlay", "");
+  d.textContent = "jev-browser: sign in here. Claude carries on by itself once you are signed in.";
+  Object.assign(d.style, { position: "fixed", left: "50%", bottom: "16px", transform: "translateX(-50%)", background: "#1f6feb", color: "#fff", font: "600 14px/1.3 system-ui", padding: "10px 16px", borderRadius: "8px", boxShadow: "0 4px 16px rgba(0,0,0,.25)", zIndex: 2147483647, pointerEvents: "none" });
+  document.documentElement.appendChild(d);
+};
 const TARGETED = new Set(["click", "type", "press_enter", "select", "hover", "right_click", "drag", "upload"]);
 const GUARDED = new Set(["click", "press_enter", "press_key"]);
 // a page tool can change anything the page can, unless the site marks it read-only
@@ -73,14 +87,15 @@ export function repeatsBlock(seq, k, times) {
 export class JevBrowser {
   // userDataDir -> persistent profile (logins survive restarts); browser -> share one Chromium.
   // highlight -> outline each target with Jev's decision before acting (for watching a headed run).
-  static async launch({ headed = false, slowMo = 0, viewport = { width: 1280, height: 800 }, storageState, browser, userDataDir, highlight = false } = {}) {
+  // channel -> an installed browser instead of Playwright's Chromium ("chrome", "msedge").
+  static async launch({ headed = false, slowMo = 0, viewport = { width: 1280, height: 800 }, storageState, browser, userDataDir, highlight = false, channel } = {}) {
     let context, own = false;
     try {
     if (userDataDir) {
-      context = await chromium.launchPersistentContext(userDataDir, { headless: !headed, slowMo, viewport });
+      context = await chromium.launchPersistentContext(userDataDir, { headless: !headed, slowMo, viewport, ...(channel ? { channel } : {}) });
     } else {
       own = !browser;
-      browser ??= await chromium.launch({ headless: !headed, slowMo });
+      browser ??= await chromium.launch({ headless: !headed, slowMo, ...(channel ? { channel } : {}) });
       context = await browser.newContext({ viewport, storageState });
     }
     } catch (e) {
@@ -88,7 +103,7 @@ export class JevBrowser {
       throw e;
     }
     const b = new JevBrowser(browser, context, own);
-    b.highlight = highlight;
+    b.highlight = highlight; b.headed = headed;
     b.page = context.pages()[0] ?? await context.newPage();
     return b;
   }
@@ -125,8 +140,8 @@ export class JevBrowser {
   }
 
   // Quiet = no fetch/xhr/document request in flight (ignoring ones older than 5s, e.g. long-poll)
-  // and no DOM mutation for `quiet` ms. Capped at `max`.
-  async settle({ quiet = 400, max = 8000 } = {}) {
+  // and no DOM mutation for `quiet` ms (JEV_BROWSER_SETTLE_MS, default 400). Capped at `max`.
+  async settle({ quiet = SETTLE_MS, max = 8000 } = {}) {
     const t0 = Date.now();
     while (Date.now() - t0 < max) {
       const now = Date.now();
@@ -217,6 +232,47 @@ export class JevBrowser {
     const page = await this.snapshot();
     const { answers } = await this.call({ page }, { q: { type: "noul", instructions: `Answer about \`page\`: ${question}` } });
     return answers.q.noul;
+  }
+
+  // Open a page in the visible window and wait while the person signs in there themselves.
+  // Passwords and 2FA codes never pass through the caller or Jev: Jev only answers "signed in?",
+  // and only when the page has changed since it last answered.
+  // status: already_logged_in | logged_in | timeout | cancelled | needs_headed
+  // `signal` (an AbortSignal) ends the wait early, e.g. when the MCP client cancels the call.
+  async login(url, { timeoutMs = 180_000, pollMs = 2000, signedInAt = 0.85, signal } = {}) {
+    const t0 = Date.now(), calls0 = this.stats.calls;
+    let changes = 0;   // times the page changed while waiting
+    if (url) await this.open(url);
+    let last, p = 0;
+    const ask = async () => {
+      await this.settle({ max: 3000 });
+      const page = await this.snapshot();
+      const key = JSON.stringify(page);   // local only: never sent
+      if (key === last) return p;
+      if (last !== undefined) changes++;
+      last = key;
+      const { answers } = await this.call({ page }, { q: { type: "noul", instructions: SIGNED_IN_Q } });
+      return (p = answers.q.noul);
+    };
+    const out = (status, info) => ({ status, url: this.page.url(), p_signed_in: +p.toFixed(2), page_changes: changes, jev_calls: this.stats.calls - calls0, ms: Date.now() - t0, ...(info ? { info } : {}) });
+    const stopped = new Promise(r => signal?.aborted ? r() : signal?.addEventListener("abort", r, { once: true }));
+    if (await ask() >= signedInAt) return out("already_logged_in");
+    if (!this.headed) return out("needs_headed", "signing in needs the visible window: start jev-browser with JEV_BROWSER_HEADED=1 and a JEV_BROWSER_PROFILE so the login is kept");
+    await this.page.bringToFront().catch(() => {});
+    try {
+      while (Date.now() - t0 < timeoutMs) {
+        if (signal?.aborted) return out("cancelled");
+        await this.page.evaluate(LOGIN_BANNER).catch(() => {});   // again after every navigation
+        await Promise.race([sleep(pollMs), stopped]);
+        if (signal?.aborted) return out("cancelled");
+        if (await ask() >= signedInAt) return out("logged_in");
+      }
+      return out("timeout", changes
+        ? "not signed in yet; call browser_login again (without url) to keep waiting"
+        : "the page never changed while waiting, so nobody has used it yet: the browser window may be behind other windows or on another desktop. Ask the user to find it, then call browser_login again (without url)");
+    } finally {
+      await this.page.evaluate(() => document.querySelector("[data-jev-login]")?.remove()).catch(() => {});
+    }
   }
 
   // Pick one of `options` (array, or name -> description) about the current page.
@@ -656,7 +712,7 @@ export class JevBrowser {
       if (act.valueKey && ["type", "select", "upload"].includes(act.tool)) h.value = act.valueKey;
       if (act.key) h.key = act.key;
       if (r.destination) h.destination = r.destination;
-      if (this.highlight && act.target != null) await this.showDecision(act, r).catch(() => {});
+      if (this.highlight && HIGHLIGHT_MS > 0 && act.target != null) await this.showDecision(act, r).catch(() => {});
       try { r.act_ms = await this.act(act); if (act.result != null) h.result = act.result; }
       catch (e) { h.error = actionError(e); r.error = h.error; log(`  ! ${h.error}`); }
       history.push(h);
@@ -718,7 +774,7 @@ export class JevBrowser {
       box.appendChild(tag); document.documentElement.appendChild(box);
       setTimeout(() => box.remove(), 1400);
     }, label);
-    await sleep(900);
+    await sleep(HIGHLIGHT_MS);
   }
 
   // WebMCP tools the current page registered (name, description, inputSchema, annotations).

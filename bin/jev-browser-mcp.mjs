@@ -28,7 +28,7 @@ async function installChromium() {
   await promisify(execFile)(process.execPath, [cli, "install", "chromium"], { timeout: 600_000 });
 }
 const HEADED = /^(1|true)$/i.test(process.env.JEV_BROWSER_HEADED ?? "");   // plugin userConfig passes "true"/"false"
-const launch = () => JevBrowser.launch({ headed: HEADED, highlight: HEADED, userDataDir: process.env.JEV_BROWSER_PROFILE || undefined });
+const launch = () => JevBrowser.launch({ headed: HEADED, highlight: HEADED, userDataDir: process.env.JEV_BROWSER_PROFILE || undefined, channel: process.env.JEV_BROWSER_CHANNEL || undefined });
 
 // Holds the launch promise, not the session, so parallel tool calls share one browser.
 let session;
@@ -49,7 +49,7 @@ async function closeSession() {
 }
 const text = obj => ({ content: [{ type: "text", text: typeof obj === "string" ? obj : JSON.stringify(obj, null, 1) }] });
 const fail = e => ({ isError: true, content: [{ type: "text", text: String(e?.message ?? e).split("\n")[0] }] });
-const wrap = fn => async args => { try { return await fn(args); } catch (e) { return fail(e); } };
+const wrap = fn => async (args, extra) => { try { return await fn(args, extra); } catch (e) { return fail(e); } };
 const stderrLog = process.env.JEV_BROWSER_LOG === "1" ? s => process.stderr.write(s + "\n") : () => {};
 
 const server = new McpServer({ name: "jev-browser", version });
@@ -105,6 +105,20 @@ server.registerTool("browser_check", {
   const b = await browser();
   const p = await b.check(question);
   return text({ question, p_yes: +p.toFixed(3) });
+}));
+
+server.registerTool("browser_login", {
+  title: "Wait for the user to sign in",
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+  description: "Open a site in the visible browser window and wait while the USER signs in there themselves (password, 2FA, CAPTCHA). Use it when browser_do returns needs_login, or to set up logins ahead of time. Credentials never pass through you or Jev. Tell the user to switch to the browser window before calling.\nStatuses: already_logged_in | logged_in | timeout (call again without url to keep waiting; page_changes 0 means nobody used the window yet) | cancelled | needs_headed (the browser window is hidden; the user must enable it).\nWith a persistent profile (JEV_BROWSER_PROFILE), the login is kept across restarts.",
+  inputSchema: {
+    url: z.string().optional().describe("Sign-in or home page of the site; omit to keep waiting on the current page"),
+    timeout_s: z.number().int().min(10).max(600).optional().describe("How long to wait. Default 180"),
+  },
+}, wrap(async ({ url, timeout_s }, extra) => {
+  const b = await browser();
+  // a cancelled call ends the wait instead of polling on in the background
+  return text(await b.login(url, { timeoutMs: (timeout_s ?? 180) * 1000, signal: extra?.signal }));
 }));
 
 server.registerTool("browser_choose", {

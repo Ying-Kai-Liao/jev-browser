@@ -37,7 +37,7 @@ come from you, and the sequence of steps is yours.
 |---|---|
 | `done` | move on |
 | `likely_done` | verify with `browser_check`, or `browser_snapshot(diff: true)`, before moving on |
-| `needs_login` | ask the user for credentials, or ask them to turn on "Show the browser window" and a browser profile in the plugin settings and log in themselves |
+| `needs_login` | tell the user to switch to the browser window, then call `browser_login` and let them sign in there; retry the step on `logged_in`. On `needs_headed`, ask them to turn on "Show the browser window" and a browser profile in the plugin settings. Don't ask for passwords in chat |
 | `needs_confirmation` | the next action looks irreversible (order, pay, send, delete). Show the user `pending` and re-call with `allow_irreversible: true` only if they say yes |
 | `error` | read `page_text`; usually wrong input. Fix `values` or ask the user |
 | `ambiguous` | pick from `candidates` and act with `browser_act` |

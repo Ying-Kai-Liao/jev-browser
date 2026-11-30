@@ -134,7 +134,7 @@ export const ENUMERATE = ({ start, frame }) => {
     const own = o.text || o.label || o.placeholder || "";
     if (own.length < 16 || isField) {
       let p = hit.parentElement;
-      for (let k = 0; p && k < 5; k++, p = p.parentElement) {
+      for (let k = 0; p && p !== document.documentElement && k < 5; k++, p = p.parentElement) {   // <html> also holds jev's own overlays
         const t = clean(p.innerText, 400);
         if (t && t !== own) { if (t.length <= 100) o.near = t; break; }
       }
