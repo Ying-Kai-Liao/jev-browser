@@ -40,7 +40,8 @@ candidates, and code turns disagreement or low confidence into a status the LLM 
 
 - **40/42 correct in the latest run, 0 false "done" claims** (38/41 twice before the latest
   fixes). Remaining misses: counting ("add until 3", flagged `likely_done`) and verifying a sort.
-- **~300 ms per Jev call**, 2–4 calls for most steps; a 5-step checkout takes ~14 s end to end.
+- **~300 ms per Jev call**, 2–4 calls for most steps; a 5-step checkout takes ~14 s end to end
+  (measured with the earlier 400 ms settle window; the default is now 100 ms).
 - **Pause before irreversible actions**: across ~200 rounds it flagged only saucedemo's
   "Finish" (place order) button.
 - **Less page content for the LLM** than a Playwright-MCP-style loop on the same tasks
@@ -218,9 +219,9 @@ and in a diff. Measured on a Wikipedia article (1,840 elements), a default snaps
 
 Env: `JEV_BROWSER_HEADED=1` shows the browser, `JEV_BROWSER_PROFILE=/dir` keeps a persistent
 profile (logins survive restarts), `JEV_BROWSER_CHANNEL=chrome` runs the installed Google Chrome
-instead of Playwright's Chromium (fewer bot checks on sign-in), `JEV_BROWSER_SETTLE_MS` (default 400)
+instead of Playwright's Chromium (fewer bot checks on sign-in), `JEV_BROWSER_SETTLE_MS` (default 100; raise it for slow, script-heavy sites)
 is how long the DOM must stay quiet before a page counts as settled, `JEV_BROWSER_HIGHLIGHT_MS`
-(default 900, 0 = off) is the pause on each decision outline in a headed run, `JEV_BROWSER_LOG=1` prints per-round decisions to stderr,
+(default 150, 0 = off) is the pause on each decision outline in a headed run, `JEV_BROWSER_LOG=1` prints per-round decisions to stderr,
 and `JEV_BROWSER_NO_INSTALL=1` turns off the Chromium download on first use. The MCP server
 reads `TYPESAFE_API_KEY` from its environment, or from the `.env` of a source checkout, but
 never from the `.env` of the directory it was started in.

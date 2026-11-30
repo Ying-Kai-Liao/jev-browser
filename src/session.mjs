@@ -18,8 +18,8 @@ import { normalizeBlocks, batchBlocks, batchQuestions, pickBlocks, readResult, t
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Pause after drawing the decision outline in a headed run, so a viewer can see it (0 = no outline).
-const HIGHLIGHT_MS = /^\d+$/.test(process.env.JEV_BROWSER_HIGHLIGHT_MS ?? "") ? Number(process.env.JEV_BROWSER_HIGHLIGHT_MS) : 900;
-const SETTLE_MS = /^\d+$/.test(process.env.JEV_BROWSER_SETTLE_MS ?? "") ? Number(process.env.JEV_BROWSER_SETTLE_MS) : 400;
+const HIGHLIGHT_MS = /^\d+$/.test(process.env.JEV_BROWSER_HIGHLIGHT_MS ?? "") ? Number(process.env.JEV_BROWSER_HIGHLIGHT_MS) : 150;
+const SETTLE_MS = /^\d+$/.test(process.env.JEV_BROWSER_SETTLE_MS ?? "") ? Number(process.env.JEV_BROWSER_SETTLE_MS) : 100;
 
 export const TOOLS = {
   click: "Click the target (link, button, checkbox, radio, tab, menu item)",
@@ -140,7 +140,7 @@ export class JevBrowser {
   }
 
   // Quiet = no fetch/xhr/document request in flight (ignoring ones older than 5s, e.g. long-poll)
-  // and no DOM mutation for `quiet` ms (JEV_BROWSER_SETTLE_MS, default 400). Capped at `max`.
+  // and no DOM mutation for `quiet` ms (JEV_BROWSER_SETTLE_MS, default 100). Capped at `max`.
   async settle({ quiet = SETTLE_MS, max = 8000 } = {}) {
     const t0 = Date.now();
     while (Date.now() - t0 < max) {

@@ -101,7 +101,7 @@ a 5-step checkout takes 14–18 calls and 13–19 s.
    `repeated_elements` counts, `sorted`, `checked`, `disabled`, `busy`.
 7. **Show what a person would see.** Real labels (`<label>`, `aria-labelledby`, adjacent text),
    text in view rather than the first N characters, open dialogs listed separately.
-8. **Code owns timing.** Settle = no fetch/XHR in flight + no DOM mutation for 400 ms (8 s cap).
+8. **Code owns timing.** Settle = no fetch/XHR in flight + no DOM mutation for 400 ms (8 s cap). (0.3.0: 100 ms by default, `JEV_BROWSER_SETTLE_MS`.)
    Also give Jev a `wait` action for spinners.
 9. **Code owns loop safety.** Cycle detection over (page, action), stop on `error ≥ 0.7`,
    max actions, and `type` with nothing to type turns into a click.
