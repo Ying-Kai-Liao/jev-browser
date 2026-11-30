@@ -1,6 +1,6 @@
 {
   "name": "jev-browser",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Browser automation where an LLM plans and Jev (Typesafe System One) makes every per-step decision. Library, CLI and MCP server.",
   "keywords": [
     "mcp",

@@ -2,7 +2,12 @@
   "mcpServers": {
     "jev-browser": {
       "command": "npx",
-      "args": ["-y", "-p", "jev-browser@0.2.0", "jev-browser-mcp"],
+      "args": [
+        "-y",
+        "-p",
+        "jev-browser@0.3.0",
+        "jev-browser-mcp"
+      ],
       "env": {
         "TYPESAFE_API_KEY": "${user_config.typesafe_api_key}",
         "JEV_BROWSER_HEADED": "${user_config.headed}",
