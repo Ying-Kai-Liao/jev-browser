@@ -33,7 +33,7 @@ async function startChrome(t) {
     async start() {
       rmSync(join(dir, "DevToolsActivePort"), { force: true });
       child = spawn(chromium.executablePath(), ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${dir}`, "--no-first-run",
-        "--no-default-browser-check", "--disable-popup-blocking", "--use-mock-keychain", "--password-store=basic", ...(process.platform === "linux" ? ["--no-sandbox"] : []), "about:blank"], { stdio: "ignore" });
+        "--no-default-browser-check", "--disable-popup-blocking", "--use-mock-keychain", "--password-store=basic", ...(process.platform === "linux" ? ["--no-sandbox"] : []), "about:blank"], { stdio: "ignore", detached: true });   // a process group of its own
       exited = new Promise(r => { child.once("exit", r); child.once("error", r); });   // error: no such binary
       const file = join(dir, "DevToolsActivePort");
       await until(() => existsSync(file) && readFileSync(file, "utf8").split("\n")[1], "Chrome's debugging port", 30_000);
@@ -41,7 +41,8 @@ async function startChrome(t) {
       c.port = Number(port); c.url = `ws://127.0.0.1:${port}${path}`;
     },
     alive: () => child.exitCode === null && child.signalCode === null,
-    async stop() { child.kill("SIGKILL"); await exited; },
+    // the whole group: on Linux Chrome's other processes outlive the first and keep writing the profile
+    async stop() { try { process.kill(-child.pid, "SIGKILL"); } catch {} await exited; },
     // paths of every tab but the about:blank it started with
     async tabs() {
       const all = await (await fetch(`http://127.0.0.1:${c.port}/json/list`)).json();
@@ -49,7 +50,8 @@ async function startChrome(t) {
     },
     async newTab(url) { await fetch(`http://127.0.0.1:${c.port}/json/new?${url}`, { method: "PUT" }); },
   };
-  t.after(async () => { await c.stop(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  // a throw here would skip the hooks after it, and the clients they close would keep the test process alive
+  t.after(async () => { await c.stop(); try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { t.diagnostic(`left ${dir}: ${e.code}`); } });
   await c.start();
   return c;
 }
