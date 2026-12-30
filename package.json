@@ -61,5 +61,8 @@
     "@modelcontextprotocol/sdk": "^1.30.0",
     "playwright": "^1.63.0",
     "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "ws": "^8.23.4"
   }
 }

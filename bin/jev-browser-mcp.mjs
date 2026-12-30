@@ -5,6 +5,8 @@
 //
 // Env: TYPESAFE_API_KEY or OPENROUTER_API_KEY, JEV_BROWSER_HEADED=1, JEV_BROWSER=chrome|msedge|/path (your browser),
 //      JEV_BROWSER_PROFILE=/dir (persistent profile, keeps logins), JEV_BROWSER_LOG=1 (rounds to stderr),
+//      JEV_BROWSER_CDP_FILE=/file (holds the CDP URL of a running, shared browser: use a tab in it, start none)
+//      or JEV_BROWSER_CDP=ws://… (the same, by hand),
 //      JEV_BROWSER_NO_INSTALL=1 (don't download Chromium on first use),
 //      JEV_BROWSER_IDLE_MINUTES=10 (close the browser after this long without a tool call; 0 = never)
 import { createRequire } from "node:module";
@@ -15,6 +17,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { JevBrowser, VIEWPORT_RE } from "../src/session.mjs";
+import { cdpSource, pageLost } from "../src/attach.mjs";
 import { formatRead } from "../src/prune.mjs";
 
 process.env.JEV_BROWSER_MCP = "1";   // src/jev.mjs: don't read the working directory's .env
@@ -49,6 +52,10 @@ async function closeSession() {
   closing = s.then(b => b.close()).catch(() => {});
   await closing;
 }
+// A shared browser: idle closes our tabs and connection but keeps the session, so the next
+// browser_open attaches again and any other tool says the page is gone.
+const ATTACH = !!cdpSource();
+const closeIdle = () => ATTACH ? session?.then(b => b.close()).catch(() => {}) : closeSession();
 // Chrome opens a profile in one browser at a time, so let go of it when no tool has run for a
 // while: a script or another client can then use the same profile. 0 keeps the browser open.
 const idleMinutes = Number(process.env.JEV_BROWSER_IDLE_MINUTES || 10);
@@ -58,8 +65,12 @@ const text = obj => ({ content: [{ type: "text", text: typeof obj === "string" ?
 const fail = e => ({ isError: true, content: [{ type: "text", text: String(e?.message ?? e).split("\n")[0] }] });
 const wrap = fn => async args => {
   active++; clearTimeout(idleTimer);
-  try { return await fn(args); } catch (e) { return fail(e); }
-  finally { if (--active === 0 && session && IDLE_MS > 0) idleTimer = setTimeout(closeSession, IDLE_MS); }
+  try { return await fn(args); } catch (e) {
+    // the connection dropped, or the tab was closed, under a running call
+    if (ATTACH && e?.code !== "BROWSER_UNREACHABLE" && await session?.then(b => b.lost, () => false)) e = pageLost();
+    return fail(e);
+  }
+  finally { if (--active === 0 && session && IDLE_MS > 0) idleTimer = setTimeout(closeIdle, IDLE_MS); }
 };
 const stderrLog = process.env.JEV_BROWSER_LOG === "1" ? s => process.stderr.write(s + "\n") : () => {};
 

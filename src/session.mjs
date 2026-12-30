@@ -10,6 +10,7 @@
 // element). Follow-up requests are made only when needed: a key to press, a drag destination,
 // an option to select, or a stricter "is it done" when the answers disagree.
 import { chromium } from "playwright";
+import { cdpSource, connect, cannotAttach, pageLost } from "./attach.mjs";
 import { jev } from "./jev.mjs";
 import { ENUMERATE, EXTRACT_BLOCKS } from "./page-script.mjs";
 import { FIELDISH, SELECTISH, FILEISH, brief, pickCloser, pageDiff, repeatedElements, formatPage, formatDiff, redactPage, redactValues, SECRET_KEY, REDACTED } from "./page-model.mjs";
@@ -123,7 +124,18 @@ export class JevBrowser {
   // userDataDir -> persistent profile (logins survive restarts); browser -> share one Chromium.
   // highlight -> outline each target with Jev's decision before acting (for watching a headed run).
   // use -> the browser to run instead of Playwright's Chromium (default JEV_BROWSER): see browserOptions.
-  static async launch({ headed = false, slowMo = 0, viewport = { width: 1280, height: 800 }, storageState, browser, userDataDir, highlight = false, use = process.env.JEV_BROWSER } = {}) {
+  // cdpFile / cdp -> attach to a running, shared browser instead (default JEV_BROWSER_CDP_FILE /
+  // JEV_BROWSER_CDP, see attach.mjs). Its profile, window mode and binary are its own, so headed,
+  // use and userDataDir don't apply, and a failed attach never falls back to launching.
+  static async launch({ headed = false, slowMo = 0, viewport = { width: 1280, height: 800 }, storageState, browser, userDataDir, highlight = false, use = process.env.JEV_BROWSER, cdp, cdpFile } = {}) {
+    const source = browser ? undefined : cdpSource({ cdp, cdpFile });
+    if (source) {
+      if (storageState) throw new Error("storageState can't be loaded into a shared browser: it would change everyone's logins. Leave it out, or launch a browser of your own.");
+      const b = new JevBrowser();
+      Object.assign(b, { attached: true, source, slowMo, viewport, highlight });
+      await b.attach();
+      return b;
+    }
     let context, own = false;
     const custom = browserOptions(use), opts = { headless: !headed, slowMo, ...custom };
     try {
@@ -154,23 +166,82 @@ export class JevBrowser {
     this.shown = null;               // the page whose element numbers the caller last saw
     this.dialogPolicy = SAFE_DIALOGS;
     this.stats = { calls: 0, jev_ms: 0, tokens: 0 };
-    context.addInitScript(() => {
-      window.__jevMut = performance.now();
-      const mo = new MutationObserver(recs => { if (recs.some(r => r.attributeName !== "data-jev-i")) window.__jevMut = performance.now(); });
-      const go = () => mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
-      document ? go() : addEventListener("DOMContentLoaded", go);
-    });
-    context.addInitScript(WEBMCP_INIT);
-    const track = r => ["fetch", "xhr", "document"].includes(r.resourceType()) && this.inflight.set(r, Date.now());
-    const untrack = r => this.inflight.delete(r);
-    context.on("request", track); context.on("requestfinished", untrack); context.on("requestfailed", untrack);
+    this.tabs = new Set();           // attached: the tabs this session opened; it touches no others
+    if (!context) return;            // attached: attach() connects
+    this.addInitScripts(context);
+    this.trackRequests(context);
     context.on("page", p => {
       if (this.viewport) this.resize(p).catch(() => {});
       if (this._page && p !== this._page) { this.events.push(`new tab opened: ${p.url()}`); this.page = p; }
     });
   }
 
-  get page() { return this._page; }
+  addInitScripts(context) {
+    return Promise.all([context.addInitScript(() => {
+      window.__jevMut = performance.now();
+      const mo = new MutationObserver(recs => { if (recs.some(r => r.attributeName !== "data-jev-i")) window.__jevMut = performance.now(); });
+      const go = () => mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+      document ? go() : addEventListener("DOMContentLoaded", go);
+    }), context.addInitScript(WEBMCP_INIT)]);
+  }
+
+  trackRequests(context, mine = () => true) {
+    const track = r => mine(r) && ["fetch", "xhr", "document"].includes(r.resourceType()) && this.inflight.set(r, Date.now());
+    const untrack = r => this.inflight.delete(r);
+    context.on("request", track); context.on("requestfinished", untrack); context.on("requestfailed", untrack);
+  }
+
+  // Get a tab of our own in the shared browser, connecting if there is no connection. Also how open()
+  // starts over after the tab was closed, the connection dropped or close() let go of it. Parallel
+  // callers share one attempt.
+  attach() {
+    return this.attaching ??= (async () => {
+      if (this.browser?.isConnected() && !this.detaching)
+        try { return await this.newTab(); } catch { if (this.browser.isConnected()) throw cannotAttach(this.source); }
+      await this.connectShared();
+    })().finally(() => { this.attaching = null; });
+  }
+  // In the browser's default context, so its logins apply.
+  async connectShared() {
+    await this.detaching;
+    const browser = await connect(this.source, { slowMo: this.slowMo });
+    try {
+      const context = browser.contexts()[0];
+      this.browser = browser; this.context = context; this._page = null;
+      this.tabs = new Set(); this.inflight.clear(); this.events = []; this.frames = new Map(); this.lastPage = this.shown = null;
+      // Context-wide, or a popup would run its first scripts without them. They only observe.
+      await this.addInitScripts(context);
+      this.trackRequests(context, r => { try { return this.tabs.has(r.frame().page()); } catch { return false; } });
+      // Playwright dismisses every dialog nobody listens for, also in tabs that belong to others.
+      // Leave those alone; our own tabs have a listener (see `set page`).
+      context.on("dialog", d => { if (!d.page()) d.dismiss().catch(() => {}); });
+      await this.newTab();
+    } catch {
+      await browser.close().catch(() => {});   // ends the connection, not the browser
+      throw cannotAttach(this.source);
+    }
+  }
+  async newTab() {
+    const p = await this.context.newPage();
+    this.adopt(p);
+    await this.resize(p);
+  }
+  // Popups are followed from the tab that opened them: the context's "page" event reports everyone's tabs.
+  adopt(p) {
+    this.tabs.add(p);
+    p.on("popup", q => {
+      this.events.push(`new tab opened: ${q.url()}`);
+      this.adopt(q);
+      if (this.detaching) return void q.close().catch(() => {});
+      this.resize(q).catch(() => {});
+    });
+    this.page = p;
+  }
+  // attached: our page is closed, or the browser it was in is gone
+  get lost() { return !!this.attached && (!!this.detaching || !this.browser?.isConnected() || !this._page || this._page.isClosed()); }
+  ownPages() { return this.attached ? [...this.tabs].filter(p => !p.isClosed()) : this.context.pages(); }
+
+  get page() { if (this.lost) throw pageLost(); return this._page; }
   set page(p) {
     this._page = p;
     p.on("dialog", async d => {
@@ -179,7 +250,7 @@ export class JevBrowser {
       this.events.push(`${d.type()} dialog "${d.message().slice(0, 100)}" ${accept ? "accepted" : "dismissed"}`);
       await (accept ? d.accept(this.promptText ?? undefined) : d.dismiss()).catch(() => {});
     });
-    p.on("close", () => { if (this._page === p) { const rest = this.context.pages(); if (rest.length) { this._page = rest.at(-1); this.events.push("tab closed; switched to previous tab"); } } });
+    p.on("close", () => { if (this._page === p) { const rest = this.ownPages(); if (rest.length) { this._page = rest.at(-1); this.events.push("tab closed; switched to previous tab"); } } });
   }
 
   // Quiet = no fetch/xhr/document request in flight (ignoring ones older than 5s, e.g. long-poll)
@@ -187,6 +258,7 @@ export class JevBrowser {
   async settle({ quiet = 400, max = 8000 } = {}) {
     const t0 = Date.now();
     while (Date.now() - t0 < max) {
+      if (this.lost) throw pageLost();
       const now = Date.now();
       const net = [...this.inflight.values()].filter(t => now - t < 5000).length;
       let idle = 0;
@@ -200,9 +272,10 @@ export class JevBrowser {
   // viewport: { width, height } or "390x844"; it sticks for later pages and every tab, open or new.
   async open(url, { viewport } = {}) {
     const t0 = Date.now();
+    if (this.attaching || this.lost) await this.attach();
     if (viewport) {
       this.viewport = typeof viewport === "string" ? parseViewport(viewport) : viewport;
-      await Promise.all(this.context.pages().map(p => this.resize(p)));
+      await Promise.all(this.ownPages().map(p => this.resize(p)));
     }
     await this.page.goto(url, { waitUntil: "commit", timeout: 30_000 });
     await this.page.waitForLoadState("domcontentloaded", { timeout: 15_000 }).catch(() => {});
@@ -861,5 +934,17 @@ export class JevBrowser {
   }
 
   async screenshot({ path, fullPage = false } = {}) { return this.page.screenshot({ path, fullPage }); }
-  async close() { await this.context.close().catch(() => {}); if (this.ownBrowser) await this.browser.close().catch(() => {}); }
+  async close() {
+    if (this.attached) return this.detaching ??= this.detach().finally(() => { this.detaching = null; });
+    await this.context.close().catch(() => {}); if (this.ownBrowser) await this.browser.close().catch(() => {});
+  }
+  // Close our tabs and the connection; the browser and everyone else's tabs stay. open() attaches again.
+  async detach() {
+    await this.attaching?.catch(() => {});
+    const t0 = Date.now();
+    // a hung page must not keep us here; closing one can uncover a popup it had just opened
+    for (let open; this.browser?.isConnected() && (open = this.ownPages()).length && Date.now() - t0 < 5000;)
+      await Promise.race([Promise.all(open.map(p => p.close().catch(() => {}))), sleep(5000)]);
+    await this.browser?.close().catch(() => {});
+  }
 }
