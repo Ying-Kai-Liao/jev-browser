@@ -231,7 +231,19 @@ tool call; the next call opens it again, on a new page. The server also closes i
 disconnects. Chrome opens a profile in one browser at a time, so this lets a script or another
 client use the same `JEV_BROWSER_PROFILE` in between; a launch on a profile that is still open
 fails with `Browser profile in use by another browser: <dir>` (`error.code` is `PROFILE_IN_USE`
-in the library). The MCP server
+in the library).
+
+To let several sessions use one signed-in browser at once, point them at a running one:
+`JEV_BROWSER_CDP_FILE=/path` names a file holding one line, the browser's CDP URL
+(`ws://127.0.0.1:PORT/TOKEN`), read again on every connect. The URL controls the whole browser, so
+give the file mode `0600`; `JEV_BROWSER_CDP=ws://…` takes the URL directly, for use by hand. Either
+one wins over `JEV_BROWSER_PROFILE`, `JEV_BROWSER` and `JEV_BROWSER_HEADED`, and a failed attach is
+an error (`BROWSER_UNREACHABLE`), never a launch. A session works in the browser's default context,
+in a tab it opens itself and the popups of that tab; it leaves other tabs alone, and closing it (or
+going idle) closes only its own tabs. If the browser restarts or the tab is closed, tools say the page
+is gone (`PAGE_LOST`) until `browser_open` attaches again.
+
+The MCP server
 reads `TYPESAFE_API_KEY` or `OPENROUTER_API_KEY` from its environment, or from the `.env` of a source checkout, but
 never from the `.env` of the directory it was started in.
 
@@ -248,6 +260,9 @@ await b.do("Add the Sauce Labs Backpack to the cart");
 const p = await b.check("Does the cart badge show 1 item?");   // 0..1
 await b.close();
 ```
+
+`launch({ cdpFile })` or `launch({ cdp })` attaches to a running browser instead, as the two
+environment variables above do.
 
 ### Watch it
 
